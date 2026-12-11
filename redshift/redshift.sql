@@ -25,11 +25,21 @@ CREATE TABLE public.dim_store (
     end_date BIGINT
 ) DISTSTYLE AUTO;
 
+CREATE TABLE public.deal_tags (
+    title character varying(256),
+    tag character varying(128),
+    date_key BIGINT,
+    batch_date character varying(10),
+    batch_hour INTEGER
+);
+
 COPY dev.public.deal_f FROM 's3://slickdeals-etl-bucket/data_warehouse/deal_f/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
 COPY dev.public.dim_deal_finder FROM 's3://slickdeals-etl-bucket/data_warehouse/dim_deal_finder/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
 COPY dev.public.dim_store FROM 's3://slickdeals-etl-bucket/data_warehouse/dim_store/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
+
+COPY dev.public.deal_tags FROM 's3://slickdeals-etl-bucket/data_warehouse/deal_tags/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
 SELECT *
 FROM public.deal_f f
@@ -61,3 +71,16 @@ FROM CTE
 )
 
 SELECT distinct store FROM CTE_RANK WHERE distinct_count>=2;
+
+SELECT tag, COUNT(*) AS deal_count
+FROM public.deal_tags
+WHERE tag IS NOT NULL
+GROUP BY tag
+ORDER BY deal_count DESC;
+
+SELECT t.tag, AVG(f.deal_price) AS avg_deal_price
+FROM public.deal_tags t
+INNER JOIN public.deal_f f ON f.title = t.title
+WHERE t.tag IS NOT NULL
+GROUP BY t.tag
+ORDER BY avg_deal_price DESC;

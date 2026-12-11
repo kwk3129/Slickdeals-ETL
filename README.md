@@ -1,8 +1,8 @@
 # Slickdeals ETL
 
-Hourly pipeline that crawls [Slickdeals](https://slickdeals.net/), lands raw JSON in S3, builds a deal fact table and two dimensions with Spark on EMR Serverless, and loads the current partition into Redshift for analysis.
+Hourly pipeline that crawls [Slickdeals](https://slickdeals.net/), lands raw JSON in S3, tags each deal with a shopping-tag list from OpenAI, builds a deal fact table and two dimensions with Spark on EMR Serverless, and loads the current partition into Redshift for analysis.
 
-Scrapy collects each deal card and its detail page. Spark maintains `dim_deal_finder` and a slowly changing `dim_store`, then writes `deal_f` as Parquet partitioned by the Airflow logical date and hour. Redshift replaces the dimension tables with that snapshot and merges the fact rows so a rerun of the same hour does not duplicate them.
+Scrapy collects each deal card and its detail page. The tagging step asks the model for 3-5 shopping tags from the editor's note or description and writes `deal_tags` Parquet for that hour. Spark maintains `dim_deal_finder` and a slowly changing `dim_store`, then writes `deal_f` as Parquet partitioned by the Airflow logical date and hour. Redshift replaces the dimension tables with that snapshot and merges the fact and tag rows so a rerun of the same hour does not duplicate them.
 
 ## Architecture
 
@@ -10,6 +10,7 @@ Scrapy collects each deal card and its detail page. Spark maintains `dim_deal_fi
 flowchart LR
   spider[Scrapy spider]
   raw["S3 raw/date=/hour=/deals.json"]
+  tags["S3 deal_tags Parquet"]
   emr[EMR Serverless Spark]
   dims["S3 dim_deal_finder and dim_store Parquet"]
   fact["S3 deal_f Parquet"]
@@ -17,9 +18,11 @@ flowchart LR
   checks[SQL checks]
 
   spider --> raw
+  raw --> tags
   raw --> emr
   emr --> dims
   emr --> fact
+  tags --> rs
   dims --> rs
   fact --> rs
   rs --> checks
@@ -30,6 +33,7 @@ One Airflow DAG, `slickdeals_pipeline`, runs the chain. It is hourly (`0 * * * *
 ## Tech stack
 
 - Scrapy for the crawl
+- OpenAI Responses API for shopping tags (`gpt-5-nano` unless `OPENAI_MODEL` is set)
 - Apache Airflow for orchestration. Local image is Airflow 3.0.6. The CDK stack targets MWAA 3.0.6
 - Amazon EMR Serverless (Spark, release `emr-6.7.0` unless `EMR_RELEASE_LABEL` is set)
 - Amazon S3 for raw JSON and warehouse Parquet
@@ -63,6 +67,7 @@ The warehouse DDL matches `redshift/redshift.sql`. The runnable `CREATE TABLE IF
 | `public.deal_f` | one new or updated deal observation | `is_initial_read` marks the first sighting |
 | `public.deal_f_stage` | current hour only | replaced on every load |
 | `public.etl_deal_f_batch` | rows already merged for a partition | used to delete that hour on rerun |
+| `public.deal_tags` | one row per title and tag for an hour | `title` joins to `deal_f.title`. A failed call is stored with a null `tag` |
 
 ## Repository layout
 
@@ -98,6 +103,17 @@ Settings are read from environment variables. If a variable is unset, Airflow Va
 | `RAW_PREFIX` | `raw` | Raw JSON prefix |
 | `WAREHOUSE_PREFIX` | `data_warehouse` | Parquet prefix |
 | `EMR_RELEASE_LABEL` | `emr-6.7.0` | EMR Serverless release |
+| `OPENAI_API_KEY` | empty | API key. Also accepted as the password or `api_key` extra on the Airflow connection `OPENAI_CONN_ID` |
+| `OPENAI_MODEL` | `gpt-5-nano` | Responses API model |
+| `OPENAI_CONN_ID` | `openai_default` | Connection used when `OPENAI_API_KEY` is unset |
+| `OPENAI_BATCH_SIZE` | `8` | Deals requested together |
+| `OPENAI_CONCURRENCY` | `4` | Parallel requests inside a batch |
+| `OPENAI_MAX_RETRIES` | `3` | Attempts per deal |
+| `OPENAI_TIMEOUT_SECONDS` | `30` | Client timeout |
+| `OPENAI_BACKOFF_SECONDS` | `1` | Base delay; each retry doubles it |
+| `OPENAI_MAX_FAILURE_RATE` | `0.2` | The task fails only when failed attempts / attempts is above this |
+| `OPENAI_MAX_ITEMS` | `200` | Cap on new deals sent to the model in one hour |
+| `OPENAI_TAG_COVERAGE_MIN` | `0.5` | Minimum share of titles in the hour that have a non-null tag |
 
 Create Airflow connections before the first AWS run:
 
@@ -129,13 +145,23 @@ The compose file passes the variables above into the Airflow containers. Point `
 
 1. Set `CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION`, `S3_BUCKET`, and `MWAA_ENV`.
 2. From `airflow-cdk/`, install `aws-cdk-lib` and the CDK CLI, then `cdk deploy` the backend stack and the environment stack. `app.py` wires both. `cdk.context.json` caches availability zones for the placeholder account `xxxx` only. A real account needs AWS credentials so CDK can look up availability zones. `cdk synth --lookups false` skips that lookup.
-3. The environment stack creates the bucket, uploads DAGs, the Scrapy project, Spark jobs, and `requires/requirements.txt` (`scrapy==2.11.2`), and starts MWAA.
+3. The environment stack creates the bucket, uploads DAGs, the Scrapy project, Spark jobs, and `requires/requirements.txt` (Scrapy, OpenAI, and PyArrow), and starts MWAA.
 4. On MWAA, set the same names as Airflow Variables or environment configuration: `S3_BUCKET`, `EMR_EXECUTION_ROLE_ARN`, `REDSHIFT_IAM_ROLE_ARN`, and the two connection ids if you do not use the defaults.
 5. Attach `REDSHIFT_IAM_ROLE_ARN` to the Redshift cluster with read access to `raw/` and `data_warehouse/`.
 6. The EMR execution role needs read/write on the bucket and read on the EMR Serverless logs prefix `airflow_logs/`.
 7. Unpause `slickdeals_pipeline`.
 
 CDK bucket uploads and the DAG upload task both write `spark_etl/dim_job.py` and `spark_etl/fact_job.py`. The DAG upload runs only when `SPARK_JOBS_DIR` exists on the worker, which it does in the local image and not on MWAA. MWAA uses the CDK upload.
+
+## Tagging
+
+After the raw JSON for the hour is in S3, `tag_deals` reads that file. It skips deals with no editor's note and no description, skips titles already tagged in the previous hour, and stops at `OPENAI_MAX_ITEMS`. Remaining deals are sent in batches. Requests inside a batch run concurrently. Each deal is retried with exponential backoff. The client timeout is `OPENAI_TIMEOUT_SECONDS`, and the SDK's own retries are off so only this loop retries.
+
+The model is asked for 3-5 comma-separated shopping tags. The text is split on commas and newlines, lowercased, trimmed, de-duplicated, and capped at 5. A deal that still fails is written with a null tag. The task raises only when the failure rate is strictly greater than `OPENAI_MAX_FAILURE_RATE`. Zero deals to tag is a success and writes an empty Parquet file.
+
+Output is `s3://$S3_BUCKET/data_warehouse/deal_tags/date=YYYY-MM-DD/hour=H/tags.parquet` with `title`, `tag`, `date_key`, `batch_date`, and `batch_hour`. `title` is the join key to `deal_f`. Redshift replaces `deal_tags_stage` from that prefix, deletes `deal_tags` rows for that `batch_date` and `batch_hour`, and inserts the stage rows. `check_tag_coverage` fails when the share of titles with a real tag in that hour is below `OPENAI_TAG_COVERAGE_MIN`.
+
+The key is never written into the DAG or into XCom. Set `OPENAI_API_KEY`, or create connection `openai_default` with the key as the password.
 
 ## Data quality
 
@@ -147,7 +173,7 @@ Spark fails the EMR step before writing if:
 - any `deal_f.title` is null or blank
 - more than half of `deal_f.deal_price` values are null
 
-After the Redshift load, `check_dimension_keys` and `check_fact_nulls` run the same rules in SQL and fail the task when the query returns 0.
+After the Redshift load, `check_dimension_keys` and `check_fact_nulls` run the same rules in SQL and fail the task when the query returns 0. `check_tag_coverage` fails when this hour's tagged titles fall below `OPENAI_TAG_COVERAGE_MIN`.
 
 ## Idempotency
 
@@ -155,6 +181,7 @@ After the Redshift load, `check_dimension_keys` and `check_fact_nulls` run the s
 - Dimension and fact Parquet paths are written with Spark `overwrite`, so only that `date=/hour=` directory is replaced. `_SUCCESS` markers are turned off so Redshift `COPY` of the directory stays Parquet-only.
 - `dim_deal_finder` and `dim_store` are loaded with `S3ToRedshiftOperator` `method=REPLACE`, which truncates the table and copies the current snapshot. A rerun of the latest hour reloads that snapshot. Do not rerun an older hour after a newer hour has loaded, or the dimensions will move backward to the older snapshot.
 - `deal_f` is copied into `deal_f_stage` with `REPLACE`, then rows previously recorded in `etl_deal_f_batch` for that `batch_date` and `batch_hour` are deleted from `deal_f` and the batch table, and the stage rows are inserted. A second run of the same hour replaces that hour's facts and leaves other hours in place.
+- `deal_tags` uses the same hour key on the table itself: delete `batch_date`/`batch_hour`, then insert the new stage rows.
 
 ## Example queries
 
@@ -223,6 +250,27 @@ CTE_RANK AS (
 SELECT DISTINCT store FROM CTE_RANK WHERE distinct_count >= 2;
 ```
 
+Most common tags:
+
+```sql
+SELECT tag, COUNT(*) AS deal_count
+FROM public.deal_tags
+WHERE tag IS NOT NULL
+GROUP BY tag
+ORDER BY deal_count DESC;
+```
+
+Average deal price by tag:
+
+```sql
+SELECT t.tag, AVG(f.deal_price) AS avg_deal_price
+FROM public.deal_tags t
+INNER JOIN public.deal_f f ON f.title = t.title
+WHERE t.tag IS NOT NULL
+GROUP BY t.tag
+ORDER BY avg_deal_price DESC;
+```
+
 ## Results
 
 This repository was not executed against a live AWS account. There is no row count, timing, or screenshot here.
@@ -238,6 +286,7 @@ paste query output here
 - `S3_BUCKET` to a bucket you own
 - `CDK_DEFAULT_ACCOUNT` before `cdk deploy` (`xxxx` is not a real account)
 - `EMR_EXECUTION_ROLE_ARN` and `REDSHIFT_IAM_ROLE_ARN`
+- `OPENAI_API_KEY`, or an Airflow connection `openai_default` whose password is the key. Tagging is skipped only when the hour has no new text; otherwise a missing key fails the task
 - Airflow connections `aws_conn` and `redshift_default`
 - Redshift cluster associated with the COPY role, and network access from MWAA or from your machine if you load from the local scheduler
 - Scrapy can reach `https://slickdeals.net/` from the worker
