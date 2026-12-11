@@ -96,22 +96,45 @@ def get_dim_store(df, dim_store):
 
 
 # def write_dim_file(df, dim_name):
-#     df.write.mode("overwrite").json(f"s3://<S3_BUCKET>/tmp/{dim_name}")
-#     tmp_df = spark.read.json(f"s3://<S3_BUCKET>/tmp/{dim_name}/*", multiLine=True)
+#     df.write.mode("overwrite").json(f"s3://slickdeals-etl-bucket/tmp/{dim_name}")
+#     tmp_df = spark.read.json(f"s3://slickdeals-etl-bucket/tmp/{dim_name}/*", multiLine=True)
 #     tmp_df.write.mode("overwrite").json(
-#         f"s3://<S3_BUCKET>/data_warehouse/{dim_name}"
+#         f"s3://slickdeals-etl-bucket/data_warehouse/{dim_name}"
 #     )
 
 
-def main(spark):
-    date = '2026-02-14'
-    hour = 9
+def assert_unique(df, columns, label):
+    total = df.count()
+    distinct = df.select(*columns).dropDuplicates().count()
+    if total != distinct:
+        raise ValueError(
+            f"{label} failed uniqueness on {columns}: rows={total} distinct={distinct}"
+        )
 
-    current_slickdeal_s3_path = (
-        "s3://<S3_BUCKET>/slickdeals_data/deals_02_14_10AM.json"
+
+def assert_single_open_store(df):
+    current = df.filter(F.col("end_date") == 99991231)
+    assert_unique(current, ["store"], "dim_store open row")
+
+
+def s3_uri(bucket, key):
+    return f"s3://{bucket}/{key}"
+
+
+def main(spark, bucket, run_date, run_hour, prev_date, prev_hour, raw_prefix, warehouse_prefix):
+    spark.sparkContext._jsc.hadoopConfiguration().set(
+        "mapreduce.fileoutputcommitter.marksuccessfuljobs", "false"
     )
-    deal_finder_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date={date}/hour={hour}"
-    store_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_store/date={date}/hour={hour}"
+    current_slickdeal_s3_path = s3_uri(
+        bucket, f"{raw_prefix}/date={run_date}/hour={int(run_hour)}/deals.json"
+    )
+    deal_finder_s3_path = s3_uri(
+        bucket,
+        f"{warehouse_prefix}/dim_deal_finder/date={prev_date}/hour={int(prev_hour)}",
+    )
+    store_s3_path = s3_uri(
+        bucket, f"{warehouse_prefix}/dim_store/date={prev_date}/hour={int(prev_hour)}"
+    )
     df = spark.read.json(current_slickdeal_s3_path, multiLine=True)
 
     ### Dim Deal Finder
@@ -129,9 +152,14 @@ def main(spark):
     dim_deal_finder_df = get_dim_deal_finder(df, dim_deal_finder_df)
     print("final dim deal finder")
     dim_deal_finder_df.show()
+    assert_unique(dim_deal_finder_df, ["deal_finder_key"], "dim_deal_finder")
+    assert_unique(dim_deal_finder_df, ["deal_finder"], "dim_deal_finder")
     # write_dim_file(dim_deal_finder_df, "dim_deal_finder")
     dim_deal_finder_df.write.mode("overwrite").parquet(
-        f"s3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date={date}/hour={hour+1}"
+        s3_uri(
+            bucket,
+            f"{warehouse_prefix}/dim_deal_finder/date={run_date}/hour={int(run_hour)}",
+        )
     )
 
     ### Dim Store
@@ -152,23 +180,35 @@ def main(spark):
     dim_store = get_dim_store(df, dim_store)
     print("final dim store")
     dim_store.show()
+    assert_unique(dim_store, ["store_key"], "dim_store")
+    assert_single_open_store(dim_store)
     # write_dim_file(dim_store, "dim_store")
     dim_store.write.mode("overwrite").parquet(
-        f"s3://<S3_BUCKET>/data_warehouse/dim_store/date={date}/hour={hour+1}"
+        s3_uri(
+            bucket, f"{warehouse_prefix}/dim_store/date={run_date}/hour={int(run_hour)}"
+        )
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    # parser.add_argument(
-    #     "--current_slickdeal_s3_path",
-    #     help="Current Slickdeal S3 location",
-    #     required=True,
-    # )
-    # args = parser.parse_args()
+    parser.add_argument("--bucket", required=True)
+    parser.add_argument("--run-date", required=True)
+    parser.add_argument("--run-hour", required=True)
+    parser.add_argument("--prev-date", required=True)
+    parser.add_argument("--prev-hour", required=True)
+    parser.add_argument("--raw-prefix", default="raw")
+    parser.add_argument("--warehouse-prefix", default="data_warehouse")
+    args = parser.parse_args()
 
-    # Create SparkSession
     spark = SparkSession.builder.appName("slickdeal_spark_dim_job").getOrCreate()
-
-    # Run main function
-    main(spark)
+    main(
+        spark,
+        args.bucket,
+        args.run_date,
+        args.run_hour,
+        args.prev_date,
+        args.prev_hour,
+        args.raw_prefix,
+        args.warehouse_prefix,
+    )

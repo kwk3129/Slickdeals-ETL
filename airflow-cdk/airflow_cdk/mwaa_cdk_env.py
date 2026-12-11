@@ -1,3 +1,5 @@
+import os
+
 from aws_cdk import (
     aws_iam as iam,
     aws_ec2 as ec2,
@@ -10,6 +12,9 @@ from aws_cdk import (
     Tags
 )
 from constructs import Construct
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 
 class MwaaCdkStackEnv(Stack):
 
@@ -37,7 +42,7 @@ class MwaaCdkStackEnv(Stack):
             Tags.of(dags_bucket).add(tag, s3_tags[tag])
 
         dag_deploy = s3deploy.BucketDeployment(self, "DeployDAG",
-            sources=[s3deploy.Source.asset("./dags")],
+            sources=[s3deploy.Source.asset(os.path.join(REPO_ROOT, "Class_Airflow", "dags"))],
             destination_bucket=dags_bucket,
             destination_key_prefix="dags",
             prune=False,
@@ -53,9 +58,17 @@ class MwaaCdkStackEnv(Stack):
         )
 
         slickdeals_deploy = s3deploy.BucketDeployment(self, "DeploySlickdeals",
-            sources=[s3deploy.Source.asset("./slickdeals_project")],
+            sources=[s3deploy.Source.asset(os.path.join(REPO_ROOT, "slickdeals"))],
             destination_bucket=dags_bucket,
             destination_key_prefix="slickdeals",
+            prune=False,
+            retain_on_delete=False
+        )
+
+        spark_deploy = s3deploy.BucketDeployment(self, "DeploySpark",
+            sources=[s3deploy.Source.asset(os.path.join(REPO_ROOT, "spark-etl", "jobs"))],
+            destination_bucket=dags_bucket,
+            destination_key_prefix="spark_etl",
             prune=False,
             retain_on_delete=False
         )
@@ -336,6 +349,7 @@ class MwaaCdkStackEnv(Stack):
         managed_airflow.node.add_dependency(dag_deploy)
         managed_airflow.node.add_dependency(requires_deploy)
         managed_airflow.node.add_dependency(slickdeals_deploy)
+        managed_airflow.node.add_dependency(spark_deploy)
 
         CfnOutput(
             self,

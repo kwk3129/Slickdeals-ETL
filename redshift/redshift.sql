@@ -25,13 +25,11 @@ CREATE TABLE public.dim_store (
     end_date BIGINT
 ) DISTSTYLE AUTO;
 
-COPY dev.public.deal_f FROM 's3://<S3_BUCKET>/data_warehouse/deal_f/date=2026-02-14/hour=9' IAM_ROLE '<REDSHIFT_IAM_ROLE_ARN>' FORMAT AS PARQUET;
+COPY dev.public.deal_f FROM 's3://slickdeals-etl-bucket/data_warehouse/deal_f/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
-COPY dev.public.deal_f FROM 's3://<S3_BUCKET>/data_warehouse/deal_f/date=2026-02-14/hour=10' IAM_ROLE '<REDSHIFT_IAM_ROLE_ARN>' FORMAT AS PARQUET;
+COPY dev.public.dim_deal_finder FROM 's3://slickdeals-etl-bucket/data_warehouse/dim_deal_finder/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
-COPY dev.public.dim_deal_finder FROM 's3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date=2026-02-14/hour=10' IAM_ROLE '<REDSHIFT_IAM_ROLE_ARN>' FORMAT AS PARQUET;
-
-COPY dev.public.dim_store FROM 's3://<S3_BUCKET>/data_warehouse/dim_store/date=2026-02-14/hour=10' IAM_ROLE '<REDSHIFT_IAM_ROLE_ARN>' FORMAT AS PARQUET;
+COPY dev.public.dim_store FROM 's3://slickdeals-etl-bucket/data_warehouse/dim_store/date=YYYY-MM-DD/hour=H' IAM_ROLE 'arn:aws:iam::account:role/redshift-copy' FORMAT AS PARQUET;
 
 SELECT *
 FROM public.deal_f f
