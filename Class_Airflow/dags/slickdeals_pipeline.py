@@ -60,6 +60,10 @@ def prepare_run():
         "deal_f_key": warehouse_key(
             settings["WAREHOUSE_PREFIX"], "deal_f", run_date, run_hour
         ),
+        "deal_tags_key": warehouse_key(
+            settings["WAREHOUSE_PREFIX"], "deal_tags", run_date, run_hour
+        ),
+        "tag_coverage_min": settings["OPENAI_TAG_COVERAGE_MIN"],
     }
     task_instance = context.get("ti") or context["task_instance"]
     for key, value in payload.items():
@@ -130,6 +134,120 @@ def crawl_to_s3(raw_key_value):
     )
 
 
+def resolve_openai_api_key(settings):
+    key = settings.get("OPENAI_API_KEY") or ""
+    if key:
+        return key
+    try:
+        from airflow.sdk import BaseHook
+    except ImportError:
+        try:
+            from airflow.hooks.base import BaseHook
+        except ImportError:
+            return ""
+    try:
+        connection = BaseHook.get_connection(settings.get("OPENAI_CONN_ID") or "openai_default")
+    except Exception:
+        return ""
+    if connection.password:
+        return connection.password
+    try:
+        extra = connection.extra_dejson or {}
+    except Exception:
+        extra = {}
+    return extra.get("api_key") or extra.get("openai_api_key") or ""
+
+
+def previous_tag_titles(client, bucket, key):
+    from botocore.exceptions import ClientError
+    import io
+    import pyarrow.parquet as pq
+    from slickdeals_tags import tagged_titles
+
+    try:
+        body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except ClientError as error:
+        code = str(error.response.get("Error", {}).get("Code", ""))
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return set()
+        raise
+    table = pq.read_table(io.BytesIO(body))
+    return tagged_titles(table.to_pylist())
+
+
+def write_tag_parquet(rows, path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    schema = pa.schema(
+        [
+            ("title", pa.string()),
+            ("tag", pa.string()),
+            ("date_key", pa.int64()),
+            ("batch_date", pa.string()),
+            ("batch_hour", pa.int32()),
+        ]
+    )
+    table = pa.Table.from_pylist(rows, schema=schema)
+    pq.write_table(table, path)
+
+
+def tag_hour(raw_key_value, prev_date, prev_hour, run_date, run_hour):
+    settings = require_aws(load_settings())
+    from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+    from slickdeals_tags import (
+        failure_rate_exceeded,
+        load_deals,
+        select_deals_to_tag,
+        tag_deals,
+    )
+
+    hook = S3Hook(aws_conn_id=settings["AWS_CONN_ID"])
+    client = hook.get_conn()
+    bucket = settings["S3_BUCKET"]
+    raw_body = client.get_object(Bucket=bucket, Key=raw_key_value)["Body"].read()
+    deals = load_deals(raw_body)
+    previous_key = warehouse_key(
+        settings["WAREHOUSE_PREFIX"], "deal_tags", prev_date, prev_hour
+    ) + "tags.parquet"
+    already = previous_tag_titles(client, bucket, previous_key)
+    selected = select_deals_to_tag(deals, already, settings["OPENAI_MAX_ITEMS"])
+    rows = []
+    if selected:
+        api_key = resolve_openai_api_key(settings)
+        if not api_key:
+            raise ValueError("Missing configuration: OPENAI_API_KEY")
+        from openai import OpenAI
+
+        sdk = OpenAI(
+            api_key=api_key,
+            timeout=float(settings["OPENAI_TIMEOUT_SECONDS"]),
+            max_retries=0,
+        )
+        rows, failed, attempted = tag_deals(
+            selected,
+            sdk,
+            settings["OPENAI_MODEL"],
+            settings["OPENAI_BATCH_SIZE"],
+            settings["OPENAI_CONCURRENCY"],
+            settings["OPENAI_MAX_RETRIES"],
+            settings["OPENAI_BACKOFF_SECONDS"],
+            run_date,
+            run_hour,
+        )
+        if failure_rate_exceeded(failed, attempted, settings["OPENAI_MAX_FAILURE_RATE"]):
+            raise RuntimeError(
+                "tag failure rate %s/%s exceeds %s"
+                % (failed, attempted, settings["OPENAI_MAX_FAILURE_RATE"])
+            )
+    output_key = warehouse_key(
+        settings["WAREHOUSE_PREFIX"], "deal_tags", run_date, run_hour
+    ) + "tags.parquet"
+    local_path = "/tmp/deal_tags.parquet"
+    write_tag_parquet(rows, local_path)
+    hook.load_file(filename=local_path, key=output_key, bucket_name=bucket, replace=True)
+
+
 def redshift_hook():
     from airflow.providers.amazon.aws.hooks.redshift_sql import RedshiftSQLHook
 
@@ -182,6 +300,24 @@ def ensure_tables():
             views FLOAT8,
             vote_count character varying(256) ENCODE lzo
         ) DISTSTYLE AUTO
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS public.deal_tags (
+            title character varying(256),
+            tag character varying(128),
+            date_key BIGINT,
+            batch_date character varying(10),
+            batch_hour INTEGER
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS public.deal_tags_stage (
+            title character varying(256),
+            tag character varying(128),
+            date_key BIGINT,
+            batch_date character varying(10),
+            batch_hour INTEGER
+        )
         """,
         """
         CREATE TABLE IF NOT EXISTS public.etl_deal_f_batch (
@@ -243,6 +379,25 @@ def merge_deal_f(run_date, run_hour):
                 title, date_key, deal_finder_key, store_key, is_initial_read,
                 comment_count, views, vote_count, '{day}', {hour}
             FROM public.deal_f_stage
+            """,
+        ],
+        autocommit=True,
+    )
+
+
+def merge_deal_tags(run_date, run_hour):
+    hour = int(run_hour)
+    day = str(run_date)
+    redshift_hook().run(
+        [
+            f"""
+            DELETE FROM public.deal_tags
+            WHERE batch_date = '{day}' AND batch_hour = {hour}
+            """,
+            """
+            INSERT INTO public.deal_tags (title, tag, date_key, batch_date, batch_hour)
+            SELECT title, tag, date_key, batch_date, batch_hour
+            FROM public.deal_tags_stage
             """,
         ],
         autocommit=True,
@@ -316,6 +471,17 @@ with DAG(
         op_kwargs={"raw_key_value": pull("raw_key")},
     )
     upload_jobs = PythonOperator(task_id="upload_spark_jobs", python_callable=upload_spark_jobs)
+    tag_deals_task = PythonOperator(
+        task_id="tag_deals",
+        python_callable=tag_hour,
+        op_kwargs={
+            "raw_key_value": pull("raw_key"),
+            "prev_date": pull("prev_date"),
+            "prev_hour": pull("prev_hour"),
+            "run_date": pull("run_date"),
+            "run_hour": pull("run_hour"),
+        },
+    )
     create_app = EmrServerlessCreateApplicationOperator(
         task_id="create_spark_app",
         job_type="SPARK",
@@ -387,6 +553,41 @@ with DAG(
         python_callable=merge_deal_f,
         op_kwargs={"run_date": pull("run_date"), "run_hour": pull("run_hour")},
     )
+    load_deal_tags_stage = S3ToRedshiftOperator(
+        task_id="load_deal_tags_stage",
+        schema="public",
+        table="deal_tags_stage",
+        s3_bucket=pull("bucket"),
+        s3_key=pull("deal_tags_key"),
+        redshift_conn_id=pull("redshift_conn_id"),
+        aws_conn_id=pull("aws_conn_id"),
+        copy_options=["FORMAT AS PARQUET"],
+        method="REPLACE",
+        autocommit=True,
+    )
+    merge_tags = PythonOperator(
+        task_id="merge_deal_tags",
+        python_callable=merge_deal_tags,
+        op_kwargs={"run_date": pull("run_date"), "run_hour": pull("run_hour")},
+    )
+    check_tags = SQLCheckOperator(
+        task_id="check_tag_coverage",
+        conn_id=pull("redshift_conn_id"),
+        sql="""
+        SELECT CASE
+            WHEN titles = 0 THEN 1
+            WHEN tagged::float / titles >= {{ ti.xcom_pull(task_ids='prepare_run', key='tag_coverage_min') }} THEN 1
+            ELSE 0 END
+        FROM (
+            SELECT
+                COUNT(DISTINCT title) AS titles,
+                COUNT(DISTINCT CASE WHEN tag IS NOT NULL AND tag <> '' THEN title END) AS tagged
+            FROM public.deal_tags
+            WHERE batch_date = '{{ ti.xcom_pull(task_ids='prepare_run', key='run_date') }}'
+              AND batch_hour = {{ ti.xcom_pull(task_ids='prepare_run', key='run_hour') }}
+        ) checks
+        """,
+    )
     check_dims = SQLCheckOperator(
         task_id="check_dimension_keys",
         conn_id=pull("redshift_conn_id"),
@@ -436,11 +637,14 @@ with DAG(
     )
 
     prepare >> crawl
-    prepare >> upload_jobs >> create_app >> dim_job >> fact_job
+    prepare >> upload_jobs
+    [crawl, upload_jobs] >> create_app >> dim_job >> fact_job
+    crawl >> tag_deals_task
     fact_job >> delete_app
     [fact_job, tables] >> load_dim_deal_finder
     [fact_job, tables] >> load_dim_store
     [fact_job, tables] >> load_deal_f_stage >> merge
+    [tag_deals_task, tables] >> load_deal_tags_stage >> merge_tags >> check_tags
     [load_dim_deal_finder, load_dim_store, merge] >> check_dims
     merge >> check_fact
     prepare >> tables

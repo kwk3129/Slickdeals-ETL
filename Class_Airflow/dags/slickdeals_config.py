@@ -14,6 +14,17 @@ DEFAULTS = {
     "RAW_PREFIX": "raw",
     "WAREHOUSE_PREFIX": "data_warehouse",
     "EMR_RELEASE_LABEL": "emr-6.7.0",
+    "OPENAI_API_KEY": "",
+    "OPENAI_MODEL": "gpt-5-nano",
+    "OPENAI_CONN_ID": "openai_default",
+    "OPENAI_BATCH_SIZE": "8",
+    "OPENAI_CONCURRENCY": "4",
+    "OPENAI_MAX_RETRIES": "3",
+    "OPENAI_TIMEOUT_SECONDS": "30",
+    "OPENAI_BACKOFF_SECONDS": "1",
+    "OPENAI_MAX_FAILURE_RATE": "0.2",
+    "OPENAI_MAX_ITEMS": "200",
+    "OPENAI_TAG_COVERAGE_MIN": "0.5",
 }
 
 REQUIRED_FOR_AWS = (
