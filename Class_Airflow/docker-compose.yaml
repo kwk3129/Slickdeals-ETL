@@ -59,6 +59,18 @@ x-airflow-common:
     AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@postgres/airflow
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CORE__FERNET_KEY: ''
+    S3_BUCKET: ${S3_BUCKET:-slickdeals-etl-bucket}
+    AWS_REGION: ${AWS_REGION:-us-west-2}
+    EMR_EXECUTION_ROLE_ARN: ${EMR_EXECUTION_ROLE_ARN:-}
+    REDSHIFT_IAM_ROLE_ARN: ${REDSHIFT_IAM_ROLE_ARN:-}
+    AWS_CONN_ID: ${AWS_CONN_ID:-aws_conn}
+    REDSHIFT_CONN_ID: ${REDSHIFT_CONN_ID:-redshift_default}
+    MWAA_ENV: ${MWAA_ENV:-slickdeals-mwaa}
+    SCRAPY_PROJECT_DIR: /opt/airflow
+    SPARK_JOBS_DIR: /opt/airflow/spark-etl/jobs
+    RAW_PREFIX: raw
+    WAREHOUSE_PREFIX: data_warehouse
+    EMR_RELEASE_LABEL: emr-6.7.0
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
     AIRFLOW__CORE__LOAD_EXAMPLES: 'true'
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
