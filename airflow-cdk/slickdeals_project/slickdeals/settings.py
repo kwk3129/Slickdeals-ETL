@@ -96,7 +96,7 @@ AWS_ACCESS_KEY_ID = 'TYPE_YOUR_AWS_ACCESS_KEY_ID'
 AWS_SECRET_ACCESS_KEY = 'TYPE_YOUR_AWS_SECRET_ACCESS_KEY'
 
 FEEDS = {
-    's3://airflow-20240924/%(name)s_data/data-%(time)s.json': {
+    's3://<S3_BUCKET>/%(name)s_data/data-%(time)s.json': {
         'format': 'json',
         'encoding': 'utf8',
         'store_empty': False,

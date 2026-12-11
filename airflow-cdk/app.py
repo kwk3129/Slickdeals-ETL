@@ -10,7 +10,7 @@ from airflow_cdk.mwaa_cdk_env import MwaaCdkStackEnv
 app = cdk.App()
 ## Replace to your account
 ENV=cdk.Environment(account='xxxx', region='us-west-2')
-mwaa_props = {'dagss3location': 'airflow-20240924','mwaa_env' : 'mwaa-airflow-data-engineering'}
+mwaa_props = {'dagss3location': '<S3_BUCKET>','mwaa_env' : '<MWAA_ENV>'}
 
 mwaa_hybrid_backend = MwaaCdkStackBackend(
     scope=app,

@@ -58,25 +58,25 @@ def get_store_key(df, dim_store):
 
 # def write_fact_file(df, fact_name):
 #     df.write.mode("overwrite").json(
-#         f"s3://airflow-20240924/tmp/{fact_name}"
+#         f"s3://<S3_BUCKET>/tmp/{fact_name}"
 #     )
-#     df = spark.read.json(f"s3://airflow-20240924/tmp/{fact_name}", multiLine=True)
+#     df = spark.read.json(f"s3://<S3_BUCKET>/tmp/{fact_name}", multiLine=True)
 #     df.write.mode("overwrite").json(
-#         f"s3://airflow-20240924/data_warehouse/{fact_name}"
+#         f"s3://<S3_BUCKET>/data_warehouse/{fact_name}"
 #     )
 
 
 def main(spark):
     current_slickdeal_s3_path = (
-        "s3://airflow-20240924/slickdeals_data/deals_02_14_10AM.json"
+        "s3://<S3_BUCKET>/slickdeals_data/deals_02_14_10AM.json"
     )
     date = '2026-02-14'
     hour = 9
 
 
-    previous_slickdeal_s3_path = "s3://airflow-20240924/slickdeals_data/deals_02_14_9AM.json"
-    deal_finder_s3_path = f"s3://airflow-20240924/data_warehouse/dim_deal_finder/date={date}/hour={hour+1}"
-    store_s3_path = f"s3://airflow-20240924/data_warehouse/dim_store/date={date}/hour={hour+1}"
+    previous_slickdeal_s3_path = "s3://<S3_BUCKET>/slickdeals_data/deals_02_14_9AM.json"
+    deal_finder_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date={date}/hour={hour+1}"
+    store_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_store/date={date}/hour={hour+1}"
 
     dim_deal_finder = spark.read.parquet(deal_finder_s3_path)
     dim_store = spark.read.parquet(store_s3_path)
@@ -177,7 +177,7 @@ def main(spark):
 
     # write_fact_file(deal_f, "deal_f")
     deal_f.write.mode("overwrite").parquet(
-        f"s3://airflow-20240924/data_warehouse/deal_f/date={date}/hour={hour+1}"
+        f"s3://<S3_BUCKET>/data_warehouse/deal_f/date={date}/hour={hour+1}"
     )
 
 

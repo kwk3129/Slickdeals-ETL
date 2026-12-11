@@ -17,7 +17,7 @@ dag = DAG(
 
 move_project_task = BashOperator(
     task_id='move_project',
-    bash_command='aws s3 cp s3://airflow-20240924/slickdeals/  /tmp/ --recursive;',
+    bash_command='aws s3 cp s3://<S3_BUCKET>/slickdeals/  /tmp/ --recursive;',
     dag=dag
 )
 

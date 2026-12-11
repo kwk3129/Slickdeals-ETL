@@ -8,11 +8,11 @@ from airflow.providers.amazon.aws.operators.emr import (
 )
 
 # Replace these with your correct values
-JOB_ROLE_ARN = "arn:aws:iam::148761655548:role/service-role/AmazonEMR-ExecutionRole-1728894180576"
+JOB_ROLE_ARN = "<EMR_EXECUTION_ROLE_ARN>"
 
 DEFAULT_MONITORING_CONFIG = {
     "monitoringConfiguration": {
-        "s3MonitoringConfiguration": {"logUri": f"s3://airflow-20240924/airflow_logs/"}
+        "s3MonitoringConfiguration": {"logUri": f"s3://<S3_BUCKET>/airflow_logs/"}
     },
     "applicationConfiguration": [ 
         {
@@ -52,7 +52,7 @@ with DAG(
         execution_role_arn=JOB_ROLE_ARN,
         job_driver={
             "sparkSubmit": {
-                "entryPoint": "s3://airflow-20240924/spark_etl/dim_job.py",
+                "entryPoint": "s3://<S3_BUCKET>/spark_etl/dim_job.py",
             }
         },
         configuration_overrides=DEFAULT_MONITORING_CONFIG,
@@ -66,7 +66,7 @@ with DAG(
         execution_role_arn=JOB_ROLE_ARN,
         job_driver={
             "sparkSubmit": {
-                "entryPoint": "s3://airflow-20240924/spark_etl/fact_job.py",
+                "entryPoint": "s3://<S3_BUCKET>/spark_etl/fact_job.py",
             }
         },
         configuration_overrides=DEFAULT_MONITORING_CONFIG,

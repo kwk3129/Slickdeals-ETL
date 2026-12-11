@@ -96,10 +96,10 @@ def get_dim_store(df, dim_store):
 
 
 # def write_dim_file(df, dim_name):
-#     df.write.mode("overwrite").json(f"s3://airflow-20240924/tmp/{dim_name}")
-#     tmp_df = spark.read.json(f"s3://airflow-20240924/tmp/{dim_name}/*", multiLine=True)
+#     df.write.mode("overwrite").json(f"s3://<S3_BUCKET>/tmp/{dim_name}")
+#     tmp_df = spark.read.json(f"s3://<S3_BUCKET>/tmp/{dim_name}/*", multiLine=True)
 #     tmp_df.write.mode("overwrite").json(
-#         f"s3://airflow-20240924/data_warehouse/{dim_name}"
+#         f"s3://<S3_BUCKET>/data_warehouse/{dim_name}"
 #     )
 
 
@@ -108,10 +108,10 @@ def main(spark):
     hour = 9
 
     current_slickdeal_s3_path = (
-        "s3://airflow-20240924/slickdeals_data/deals_02_14_10AM.json"
+        "s3://<S3_BUCKET>/slickdeals_data/deals_02_14_10AM.json"
     )
-    deal_finder_s3_path = f"s3://airflow-20240924/data_warehouse/dim_deal_finder/date={date}/hour={hour}"
-    store_s3_path = f"s3://airflow-20240924/data_warehouse/dim_store/date={date}/hour={hour}"
+    deal_finder_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date={date}/hour={hour}"
+    store_s3_path = f"s3://<S3_BUCKET>/data_warehouse/dim_store/date={date}/hour={hour}"
     df = spark.read.json(current_slickdeal_s3_path, multiLine=True)
 
     ### Dim Deal Finder
@@ -131,7 +131,7 @@ def main(spark):
     dim_deal_finder_df.show()
     # write_dim_file(dim_deal_finder_df, "dim_deal_finder")
     dim_deal_finder_df.write.mode("overwrite").parquet(
-        f"s3://airflow-20240924/data_warehouse/dim_deal_finder/date={date}/hour={hour+1}"
+        f"s3://<S3_BUCKET>/data_warehouse/dim_deal_finder/date={date}/hour={hour+1}"
     )
 
     ### Dim Store
@@ -154,7 +154,7 @@ def main(spark):
     dim_store.show()
     # write_dim_file(dim_store, "dim_store")
     dim_store.write.mode("overwrite").parquet(
-        f"s3://airflow-20240924/data_warehouse/dim_store/date={date}/hour={hour+1}"
+        f"s3://<S3_BUCKET>/data_warehouse/dim_store/date={date}/hour={hour+1}"
     )
 
 
